@@ -1,0 +1,117 @@
+From 1c3524c82921bbf0e439e7b5d27c7fe81f3bd66f Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Vesa=20J=C3=A4=C3=A4skel=C3=A4inen?=
+ <vesa.jaaskelainen@vaisala.com>
+Date: Mon, 7 Dec 2026 13:31:35 +0200
+Subject: [PATCH] TEMPORARY: REE FS block read counter (measurement only)
+
+---
+ core/kernel/tee_ta_manager.c | 19 +++++++++++++++++++
+ core/tee/fs_htree.c          | 17 +++++++++++++++++
+ 2 files changed, 36 insertions(+)
+
+diff --git a/core/kernel/tee_ta_manager.c b/core/kernel/tee_ta_manager.c
+index c78a18fe1..d62d5a379 100644
+--- a/core/kernel/tee_ta_manager.c
++++ b/core/kernel/tee_ta_manager.c
+@@ -5,6 +5,7 @@
+  * Copyright (c) 2025, NVIDIA CORPORATION & AFFILIATES.
+  */
+ 
++#include <arm.h>
+ #include <assert.h>
+ #include <kernel/mutex.h>
+ #include <kernel/panic.h>
+@@ -793,6 +794,11 @@ TEE_Result tee_ta_open_session(TEE_ErrorOrigin *err, uint32_t *sess_id,
+ 	return res;
+ }
+ 
++/* TEMPORARY measurement probe (fs_htree.c) */
++extern unsigned int pqcfs_blocks;
++extern uint64_t pqcfs_rpc_ticks;
++extern uint64_t pqcfs_dec_ticks;
++
+ TEE_Result tee_ta_invoke_command(TEE_ErrorOrigin *err,
+ 				 struct tee_ta_session *sess,
+ 				 const TEE_Identity *clnt_id,
+@@ -813,6 +819,11 @@ TEE_Result tee_ta_invoke_command(TEE_ErrorOrigin *err,
+ 	ts_ctx = sess->ts_sess.ctx;
+ 	ta_ctx = ts_to_ta_ctx(ts_ctx);
+ 
++	/* TEMPORARY measurement probe, see fs_htree.c */
++	pqcfs_blocks = 0;
++	pqcfs_rpc_ticks = 0;
++	pqcfs_dec_ticks = 0;
++
+ 	tee_ta_set_busy(ta_ctx);
+ 
+ 	if (!ta_ctx->panicked) {
+@@ -846,6 +857,14 @@ TEE_Result tee_ta_invoke_command(TEE_ErrorOrigin *err,
+ 	if (res != TEE_SUCCESS && res != TEE_ERROR_SHORT_BUFFER)
+ 		DMSG("Error: %x of %d", res, *err);
+ 
++	if (pqcfs_blocks) {
++		uint64_t f = read_cntfrq();
++
++		IMSG("PQCFS cmd %#"PRIx32" blocks %u rpc_us %"PRIu64" dec_us %"PRIu64,
++		     cmd, pqcfs_blocks, pqcfs_rpc_ticks * 1000000 / f,
++		     pqcfs_dec_ticks * 1000000 / f);
++	}
++
+ 	return res;
+ }
+ 
+diff --git a/core/tee/fs_htree.c b/core/tee/fs_htree.c
+index e54ba0947..b3306b344 100644
+--- a/core/tee/fs_htree.c
++++ b/core/tee/fs_htree.c
+@@ -3,6 +3,7 @@
+  * Copyright (c) 2017, Linaro Limited
+  */
+ 
++#include <arm.h>
+ #include <assert.h>
+ #include <config.h>
+ #include <crypto/crypto.h>
+@@ -918,9 +919,20 @@ out:
+ 	return res;
+ }
+ 
++/*
++ * TEMPORARY measurement probe (not for upstream): REE FS block reads, and
++ * the time spent in the request to tee-supplicant and in the decryption,
++ * printed and reset after each TA command (tee_ta_invoke_command()).
++ */
++unsigned int pqcfs_blocks;
++uint64_t pqcfs_rpc_ticks;
++uint64_t pqcfs_dec_ticks;
++
+ TEE_Result tee_fs_htree_read_block(struct tee_fs_htree **ht_arg,
+ 				   size_t block_num, void *block)
+ {
++	uint64_t pqcfs_t0 = barrier_read_counter_timer();
++	uint64_t pqcfs_t1 = 0;
+ 	struct tee_fs_htree *ht = *ht_arg;
+ 	TEE_Result res;
+ 	struct tee_fs_rpc_operation op;
+@@ -945,6 +957,9 @@ TEE_Result tee_fs_htree_read_block(struct tee_fs_htree **ht_arg,
+ 		goto out;
+ 
+ 	res = ht->stor->rpc_read_final(&op, &len);
++	pqcfs_t1 = barrier_read_counter_timer();
++	pqcfs_blocks++;
++	pqcfs_rpc_ticks += pqcfs_t1 - pqcfs_t0;
+ 	if (res != TEE_SUCCESS)
+ 		goto out;
+ 	if (len != ht->stor->block_size) {
+@@ -959,6 +974,8 @@ TEE_Result tee_fs_htree_read_block(struct tee_fs_htree **ht_arg,
+ 
+ 	res = authenc_decrypt_final(ctx, node->node.tag, enc_block,
+ 				    ht->stor->block_size, block);
++	if (pqcfs_t1)
++		pqcfs_dec_ticks += barrier_read_counter_timer() - pqcfs_t1;
+ out:
+ 	if (res != TEE_SUCCESS)
+ 		tee_fs_htree_close(ht_arg);
+-- 
+2.53.0
+

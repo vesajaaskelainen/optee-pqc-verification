@@ -1,0 +1,35 @@
+#!/usr/bin/expect -f
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# Boot an OP-TEE QEMU image, log in, mount the workspace shared over 9p
+# (mount tag "host") at /mnt/host and run a shell script from it. The exit
+# code of the script is the exit code of this program; 2 means QEMU did not
+# boot or the script timed out.
+#
+# usage: qemu-run.exp <script path relative to the workspace> [timeout]
+#   QEMU and QEMU_ARGS come from the environment.
+
+set script [lindex $argv 0]
+set timeout [expr {[llength $argv] > 1 ? [lindex $argv 1] : 1800}]
+
+log_user 1
+log_file -a -noappend "serial0.log"
+open "serial1.log" "w+"
+spawn sh -c "$::env(QEMU) $::env(QEMU_ARGS)"
+expect {
+	"Kernel panic" { puts "\n!!! Kernel panic"; exit 2 }
+	timeout { puts "\n!!! Timeout while booting"; exit 2 }
+	"ogin:"
+}
+send -- "root\r\r"
+expect "# "
+send -- "mkdir -p /mnt/host && mount -t 9p -o trans=virtio host /mnt/host && sh /mnt/host/$script; echo PQC-RUN-RC=\$?\r"
+expect {
+	-re {PQC-RUN-RC=([0-9]+)} { set rc $expect_out(1,string) }
+	-re {(..TC:[^\n]*Panic at[^\n]*)} { puts "\n!!! $expect_out(1,string)"; exit 2 }
+	-re {(..TC:[^\n]*assertion[^\n]*failed at[^\n]*)} { puts "\n!!! $expect_out(1,string)"; exit 2 }
+	"Kernel panic" { puts "\n!!! Kernel panic"; exit 2 }
+	timeout { puts "\n!!! Timeout running $script"; exit 2 }
+}
+puts "\n=== $script exited with $rc"
+exit $rc

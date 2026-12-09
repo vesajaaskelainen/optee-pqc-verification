@@ -1,0 +1,103 @@
+From 4836f0e6f86981ee55de3573e8480009ed8fc0c5 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Vesa=20J=C3=A4=C3=A4skel=C3=A4inen?=
+ <vesa.jaaskelainen@vaisala.com>
+Date: Mon, 7 Dec 2026 10:07:47 +0200
+Subject: [PATCH] TEMPORARY: PKCS#11 TA memory probe (measurement only)
+
+---
+ ta/pkcs11/src/entry.c | 63 +++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 63 insertions(+)
+
+diff --git a/ta/pkcs11/src/entry.c b/ta/pkcs11/src/entry.c
+index 9bd190195..7ddab30b5 100644
+--- a/ta/pkcs11/src/entry.c
++++ b/ta/pkcs11/src/entry.c
+@@ -15,8 +15,69 @@
+ #include "pkcs11_token.h"
+ #include "processing.h"
+ 
++
++/*
++ * TEMPORARY measurement probe (not for upstream): peak heap from the
++ * allocator statistics (CFG_WITH_STATS) and stack high-water mark from a
++ * pattern painted below the entry frame. Printed with EMSG, prefix PQCMEM.
++ */
++#include <malloc.h>
++#define PROBE_SPAN	(TA_STACK_SIZE_PROBE - 1024)
++#define TA_STACK_SIZE_PROBE	(4 * 1024)
++static uint8_t *probe_lo;
++static uint8_t *probe_hi;
++static size_t probe_max_stack;
++
++static void __noinline probe_paint(void)
++{
++	volatile uint8_t marker = 0;
++	uint8_t *sp = (uint8_t *)&marker;
++	uint8_t *p = NULL;
++
++	probe_hi = sp - 128;
++	probe_lo = probe_hi - PROBE_SPAN;
++	for (p = probe_lo; p < probe_hi; p++)
++		*(volatile uint8_t *)p = 0xa5;
++}
++
++/*
++ * Each workload starts with C_InitToken: start its measurement once the
++ * token has been reset (its objects freed). The label marks the workload.
++ */
++static void probe_reset(TEE_Param *ctrl)
++{
++	char label[33] = { };
++
++	if (ctrl->memref.size >= 8 + 32)
++		TEE_MemMove(label, (char *)ctrl->memref.buffer + 8, 32);
++	malloc_reset_stats();
++	probe_max_stack = 0;
++	probe_paint();
++	EMSG("PQCMEM reset label %s", label);
++}
++
++static void probe_report(uint32_t cmd, uint32_t rc)
++{
++	struct pta_stats_alloc st = { };
++	uint8_t *p = probe_lo;
++	size_t used = 0;
++
++	if (!probe_lo)
++		return;
++	while (p < probe_hi && *(volatile uint8_t *)p == 0xa5)
++		p++;
++	used = probe_hi - p;
++	if (used > probe_max_stack)
++		probe_max_stack = used;
++	malloc_get_stats(&st);
++	EMSG("PQCMEM cmd %#"PRIx32" rc %#"PRIx32" heap_cur %zu heap_max %zu stack_below_entry %zu stack_max %zu",
++	     cmd, rc, (size_t)st.allocated, (size_t)st.max_allocated, used,
++	     probe_max_stack);
++}
++
+ TEE_Result TA_CreateEntryPoint(void)
+ {
++	probe_paint();
+ 	return pkcs11_init();
+ }
+ 
+@@ -188,6 +249,7 @@ TEE_Result TA_InvokeCommandEntryPoint(void *tee_session, uint32_t cmd,
+ 
+ 	case PKCS11_CMD_INIT_TOKEN:
+ 		rc = entry_ck_token_initialize(ptypes, params);
++		probe_reset(params);
+ 		break;
+ 	case PKCS11_CMD_INIT_PIN:
+ 		rc = entry_ck_init_pin(client, ptypes, params);
+@@ -386,6 +448,7 @@ TEE_Result TA_InvokeCommandEntryPoint(void *tee_session, uint32_t cmd,
+ 
+ 	DMSG("%s rc %#"PRIx32"/%s", id2str_ta_cmd(cmd), rc, id2str_rc(rc));
+ 
++	probe_report(cmd, rc);
+ 	TEE_MemMove(params[0].memref.buffer, &rc, sizeof(rc));
+ 	params[0].memref.size = sizeof(rc);
+ 
+-- 
+2.53.0
+

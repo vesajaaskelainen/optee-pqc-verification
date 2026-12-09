@@ -1,0 +1,157 @@
+From 3099d074c1a1a78af036d4b377566524857d90fd Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Vesa=20J=C3=A4=C3=A4skel=C3=A4inen?=
+ <vesa.jaaskelainen@vaisala.com>
+Date: Mon, 7 Dec 2026 14:54:48 +0200
+Subject: [PATCH] TEMPORARY: split the block counter by directory open and
+ lookup
+
+---
+ core/kernel/tee_ta_manager.c | 11 +++++++++--
+ core/tee/fs_dirfile.c        | 22 ++++++++++++++++++++++
+ 2 files changed, 31 insertions(+), 2 deletions(-)
+
+diff --git a/core/kernel/tee_ta_manager.c b/core/kernel/tee_ta_manager.c
+index d62d5a379..454dd26fd 100644
+--- a/core/kernel/tee_ta_manager.c
++++ b/core/kernel/tee_ta_manager.c
+@@ -798,6 +798,9 @@ TEE_Result tee_ta_open_session(TEE_ErrorOrigin *err, uint32_t *sess_id,
+ extern unsigned int pqcfs_blocks;
+ extern uint64_t pqcfs_rpc_ticks;
+ extern uint64_t pqcfs_dec_ticks;
++extern unsigned int pqcfs_dir_open_blocks;
++extern unsigned int pqcfs_dir_find_blocks;
++extern unsigned int pqcfs_dir_opens;
+ 
+ TEE_Result tee_ta_invoke_command(TEE_ErrorOrigin *err,
+ 				 struct tee_ta_session *sess,
+@@ -823,6 +826,9 @@ TEE_Result tee_ta_invoke_command(TEE_ErrorOrigin *err,
+ 	pqcfs_blocks = 0;
+ 	pqcfs_rpc_ticks = 0;
+ 	pqcfs_dec_ticks = 0;
++	pqcfs_dir_open_blocks = 0;
++	pqcfs_dir_find_blocks = 0;
++	pqcfs_dir_opens = 0;
+ 
+ 	tee_ta_set_busy(ta_ctx);
+ 
+@@ -860,9 +866,10 @@ TEE_Result tee_ta_invoke_command(TEE_ErrorOrigin *err,
+ 	if (pqcfs_blocks) {
+ 		uint64_t f = read_cntfrq();
+ 
+-		IMSG("PQCFS cmd %#"PRIx32" blocks %u rpc_us %"PRIu64" dec_us %"PRIu64,
++		IMSG("PQCFS cmd %#"PRIx32" blocks %u rpc_us %"PRIu64" dec_us %"PRIu64" dir_opens %u dir_open_blocks %u dir_find_blocks %u",
+ 		     cmd, pqcfs_blocks, pqcfs_rpc_ticks * 1000000 / f,
+-		     pqcfs_dec_ticks * 1000000 / f);
++		     pqcfs_dec_ticks * 1000000 / f, pqcfs_dir_opens,
++		     pqcfs_dir_open_blocks, pqcfs_dir_find_blocks);
+ 	}
+ 
+ 	return res;
+diff --git a/core/tee/fs_dirfile.c b/core/tee/fs_dirfile.c
+index f2bdb14f9..02be41396 100644
+--- a/core/tee/fs_dirfile.c
++++ b/core/tee/fs_dirfile.c
+@@ -117,6 +117,12 @@ static TEE_Result read_dent(struct tee_fs_dirfile_dirh *dirh, int idx,
+  */
+ #define DENT_BATCH	32
+ 
++/* TEMPORARY measurement probe: block reads inside the directory scans */
++extern unsigned int pqcfs_blocks;
++unsigned int pqcfs_dir_open_blocks;
++unsigned int pqcfs_dir_find_blocks;
++unsigned int pqcfs_dir_opens;
++
+ struct dent_reader {
+ 	struct tee_fs_dirfile_dirh *dirh;
+ 	struct dirfile_entry *buf;
+@@ -206,6 +212,9 @@ TEE_Result tee_fs_dirfile_open(bool create, uint8_t *hash, uint32_t min_counter,
+ 	if (res)
+ 		goto out;
+ 
++	unsigned int b0 = pqcfs_blocks;
++
++	pqcfs_dir_opens++;
+ 	reader_init(&r, dirh);
+ 	for (n = 0;; n++) {
+ 		struct dirfile_entry dent = { };
+@@ -237,6 +246,7 @@ TEE_Result tee_fs_dirfile_open(bool create, uint8_t *hash, uint32_t min_counter,
+ 	}
+ out:
+ 	reader_release(&r);
++	pqcfs_dir_open_blocks += pqcfs_blocks - b0;
+ 	if (!res) {
+ 		dirh->ndents = n;
+ 		*dirh_ret = dirh;
+@@ -289,11 +299,14 @@ TEE_Result tee_fs_dirfile_find(struct tee_fs_dirfile_dirh *dirh,
+ 	struct dent_reader r = { };
+ 	int n = 0;
+ 
++	unsigned int b0 = pqcfs_blocks;
++
+ 	reader_init(&r, dirh);
+ 	for (n = 0;; n++) {
+ 		res = reader_get(&r, n, &dent);
+ 		if (res) {
+ 			reader_release(&r);
++		pqcfs_dir_find_blocks += pqcfs_blocks - b0;
+ 			return res;
+ 		}
+ 
+@@ -309,6 +322,7 @@ TEE_Result tee_fs_dirfile_find(struct tee_fs_dirfile_dirh *dirh,
+ 			break;
+ 	}
+ 	reader_release(&r);
++		pqcfs_dir_find_blocks += pqcfs_blocks - b0;
+ 
+ 	if (dfh) {
+ 		dfh->idx = n;
+@@ -326,6 +340,8 @@ static TEE_Result find_empty_idx(struct tee_fs_dirfile_dirh *dh, int *idx)
+ 	struct dent_reader r = { };
+ 	int n = 0;
+ 
++	unsigned int b0 = pqcfs_blocks;
++
+ 	reader_init(&r, dh);
+ 	for (n = 0;; n++) {
+ 		res = reader_get(&r, n, &dent);
+@@ -333,12 +349,14 @@ static TEE_Result find_empty_idx(struct tee_fs_dirfile_dirh *dh, int *idx)
+ 			break;
+ 		if (res) {
+ 			reader_release(&r);
++		pqcfs_dir_find_blocks += pqcfs_blocks - b0;
+ 			return res;
+ 		}
+ 		if (is_free(&dent))
+ 			break;
+ 	}
+ 	reader_release(&r);
++		pqcfs_dir_find_blocks += pqcfs_blocks - b0;
+ 
+ 	*idx = n;
+ 	return TEE_SUCCESS;
+@@ -457,11 +475,14 @@ TEE_Result tee_fs_dirfile_get_next(struct tee_fs_dirfile_dirh *dirh,
+ 	if (i < 0)
+ 		i = 0;
+ 
++	unsigned int b0 = pqcfs_blocks;
++
+ 	reader_init(&r, dirh);
+ 	for (;; i++) {
+ 		res = reader_get(&r, i, &dent);
+ 		if (res) {
+ 			reader_release(&r);
++		pqcfs_dir_find_blocks += pqcfs_blocks - b0;
+ 			return res;
+ 		}
+ 		if (!memcmp(&dent.uuid, uuid, sizeof(dent.uuid)) &&
+@@ -469,6 +490,7 @@ TEE_Result tee_fs_dirfile_get_next(struct tee_fs_dirfile_dirh *dirh,
+ 			break;
+ 	}
+ 	reader_release(&r);
++		pqcfs_dir_find_blocks += pqcfs_blocks - b0;
+ 
+ 	if (*oidlen < dent.oidlen)
+ 		return TEE_ERROR_SHORT_BUFFER;
+-- 
+2.53.0
+

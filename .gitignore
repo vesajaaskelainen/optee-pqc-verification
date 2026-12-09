@@ -1,0 +1,21 @@
+# OP-TEE QEMU workspaces (repo); optee_os/optee_client/optee_test there are
+# worktrees of the upstream repositories (or symlinks to qemu_v8's),
+# versioned separately
+/qemu_v8/
+/qemu_v7/
+/qemu_riscv64/
+# Test-only optee_os worktree for RISC-V (pqc + RPMI request-forward commits)
+/riscv-optee_os/
+# Pinned upstream clones used by scripts/import-pqcp.sh
+/upstream/
+# Harness build output and downloaded test vectors (pinned by SHA256SUMS)
+/harness/build*/
+/harness/vectors/*
+!/harness/vectors/SHA256SUMS
+# Script outputs
+/build-matrix/
+/build-matrix.log
+/kryoptic-test-br/
+/riscv-boot-test.log*
+/qemu_*/pqc-share/
+/runs/

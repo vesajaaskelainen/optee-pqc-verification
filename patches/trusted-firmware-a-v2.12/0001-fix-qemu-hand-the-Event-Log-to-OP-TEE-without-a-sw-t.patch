@@ -1,0 +1,217 @@
+From 294e0226bbced496f6fd969bdad582204482aba1 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Vesa=20J=C3=A4=C3=A4skel=C3=A4inen?=
+ <vesa.jaaskelainen@vaisala.com>
+Date: Thu, 3 Dec 2026 03:03:54 +0200
+Subject: [PATCH 1/2] fix(qemu): hand the Event Log to OP-TEE without a sw-tpm
+ node
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+With MEASURED_BOOT=1, BL2 records the Event Log in the QEMU DTB for
+the normal world (properties of the sw-tpm node, "tcg,tpm-tis-mmio")
+and for OP-TEE (a "tpm-event-log" node with the secure address of the
+log). When QEMU runs without a sw-tpm, the DTB has no such node and
+BL2 gives up before writing the OP-TEE node, so OP-TEE and its fTPM
+get no Event Log although they do not need the sw-tpm at all.
+
+Write the OP-TEE node in any case and skip only the normal-world
+properties and the copy of the log to non-secure memory when there is
+no sw-tpm node. Do the same for OP-TEE as the AArch32 secure payload
+(AARCH32_SP=optee), which receives the same DTB but was left out of
+the secure Event Log handoff.
+
+Signed-off-by: Vesa Jääskeläinen <vesa.jaaskelainen@vaisala.com>
+---
+ plat/qemu/common/qemu_private.h     |  2 +-
+ plat/qemu/qemu/qemu_helpers.c       | 61 ++++++++++++++++++-----------
+ plat/qemu/qemu/qemu_measured_boot.c | 14 ++++---
+ 3 files changed, 47 insertions(+), 30 deletions(-)
+
+diff --git a/plat/qemu/common/qemu_private.h b/plat/qemu/common/qemu_private.h
+index 25b14e2..9057eac 100644
+--- a/plat/qemu/common/qemu_private.h
++++ b/plat/qemu/common/qemu_private.h
+@@ -34,7 +34,7 @@ int qemu_set_nt_fw_info(
+  * Currently OP-TEE does not support reading DTBs from Secure memory
+  * and this option should be removed when feature is supported.
+  */
+-#ifdef SPD_opteed
++#if defined(SPD_opteed) || defined(AARCH32_SP_OPTEE)
+ 			uintptr_t log_addr,
+ #endif
+ 			size_t log_size,
+diff --git a/plat/qemu/qemu/qemu_helpers.c b/plat/qemu/qemu/qemu_helpers.c
+index 1b31ab5..ceee337 100644
+--- a/plat/qemu/qemu/qemu_helpers.c
++++ b/plat/qemu/qemu/qemu_helpers.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include <assert.h>
++#include <stdbool.h>
+ 
+ #include <common/bl_common.h>
+ #if MEASURED_BOOT
+@@ -15,7 +16,7 @@
+ 
+ #include <libfdt.h>
+ 
+-#ifdef SPD_opteed
++#if defined(SPD_opteed) || defined(AARCH32_SP_OPTEE)
+ /*
+  * Currently OP-TEE does not support reading DTBs from Secure memory
+  * and this property should be removed when this feature is supported.
+@@ -28,7 +29,7 @@
+ 
+ #if MEASURED_BOOT
+ 
+-#ifdef SPD_opteed
++#if defined(SPD_opteed) || defined(AARCH32_SP_OPTEE)
+ int qemu_set_tee_fw_info(uintptr_t config_base, uintptr_t log_addr,
+ 			 size_t log_size)
+ {
+@@ -75,10 +76,11 @@ int qemu_set_tee_fw_info(uintptr_t config_base, uintptr_t log_addr,
+  *    < 0 = error
+  */
+ static int qemu_set_event_log_info(uintptr_t config_base,
+-#ifdef SPD_opteed
++#if defined(SPD_opteed) || defined(AARCH32_SP_OPTEE)
+ 				  uintptr_t sm_log_addr,
+ #endif
+-				  uintptr_t log_addr, size_t log_size)
++				  uintptr_t log_addr, size_t log_size,
++				  bool *ns_log_given)
+ {
+ 	/* As libfdt uses void *, we can't avoid this cast */
+ 	void *dtb = (void *)config_base;
+@@ -87,6 +89,8 @@ static int qemu_set_event_log_info(uintptr_t config_base,
+ 	uint32_t sz = cpu_to_fdt32(log_size);
+ 	int err, node;
+ 
++	*ns_log_given = true;
++
+ 	err = fdt_open_into(dtb, dtb, PLAT_QEMU_DT_MAX_SIZE);
+ 	if (err < 0) {
+ 		ERROR("Invalid Device Tree at %p: error %d\n", dtb, err);
+@@ -107,28 +111,35 @@ static int qemu_set_event_log_info(uintptr_t config_base,
+ 
+ 	/*
+ 	 * Find the TPM node in device tree. On qemu, we assume it will
+-	 * be sw-tpm.
++	 * be sw-tpm. Without one, the Event Log is not given to the
++	 * normal world, but OP-TEE still gets it for its fTPM.
+ 	 */
+ 	node = fdt_node_offset_by_compatible(dtb, -1, compatible_tpm);
+ 	if (node < 0) {
++#if defined(SPD_opteed) || defined(AARCH32_SP_OPTEE)
++		INFO("No '%s' node, Event Log for OP-TEE only\n",
++		     compatible_tpm);
++		*ns_log_given = false;
++#else
+ 		ERROR("The compatible property '%s' not%s", compatible_tpm,
+ 			" found in the config\n");
+ 		return node;
++#endif
++	} else {
++		err = fdt_setprop(dtb, node, DTB_PROP_HW_LOG_ADDR, &base, 8);
++		if (err < 0) {
++			ERROR("Failed to add log addr err %d\n", err);
++			return err;
++		}
++
++		err = fdt_setprop(dtb, node, DTB_PROP_HW_LOG_SIZE, &sz, 4);
++		if (err < 0) {
++			ERROR("Failed to add log addr err %d\n", err);
++			return err;
++		}
+ 	}
+ 
+-	err = fdt_setprop(dtb, node, DTB_PROP_HW_LOG_ADDR, &base, 8);
+-	if (err < 0) {
+-		ERROR("Failed to add log addr err %d\n", err);
+-		return err;
+-	}
+-
+-	err = fdt_setprop(dtb, node, DTB_PROP_HW_LOG_SIZE, &sz, 4);
+-	if (err < 0) {
+-		ERROR("Failed to add log addr err %d\n", err);
+-		return err;
+-	}
+-
+-#ifdef SPD_opteed
++#if defined(SPD_opteed) || defined(AARCH32_SP_OPTEE)
+ 	err = qemu_set_tee_fw_info(config_base, sm_log_addr, log_size);
+ 	if (err < 0) {
+ 		ERROR("Failed to add tpm-event-node at %p: err %d\n", dtb, err);
+@@ -190,11 +201,12 @@ int qemu_set_tos_fw_info(uintptr_t config_base, uintptr_t log_addr,
+  *    < 0 = error
+  */
+ int qemu_set_nt_fw_info(
+-#ifdef SPD_opteed
++#if defined(SPD_opteed) || defined(AARCH32_SP_OPTEE)
+ 			uintptr_t log_addr,
+ #endif
+ 			size_t log_size, uintptr_t *ns_log_addr)
+ {
++	bool ns_log_given = false;
+ 	uintptr_t ns_addr;
+ 	int err;
+ 
+@@ -204,13 +216,16 @@ int qemu_set_nt_fw_info(
+ 
+ 	/* Write the Event Log address and its size in the DTB */
+ 	err = qemu_set_event_log_info(PLAT_QEMU_DT_BASE,
+-#ifdef SPD_opteed
++#if defined(SPD_opteed) || defined(AARCH32_SP_OPTEE)
+ 					log_addr,
+ #endif
+-					ns_addr, log_size);
++					ns_addr, log_size, &ns_log_given);
+ 
+-	/* Return Event Log address in Non-secure memory */
+-	*ns_log_addr = (err < 0) ? 0UL : ns_addr;
++	/*
++	 * Return Event Log address in Non-secure memory, 0 if the normal
++	 * world does not get it
++	 */
++	*ns_log_addr = (err < 0 || !ns_log_given) ? 0UL : ns_addr;
+ 	return err;
+ }
+ #endif /* MEASURED_BOOT */
+diff --git a/plat/qemu/qemu/qemu_measured_boot.c b/plat/qemu/qemu/qemu_measured_boot.c
+index 76a4da1..2b50b0b 100644
+--- a/plat/qemu/qemu/qemu_measured_boot.c
++++ b/plat/qemu/qemu/qemu_measured_boot.c
+@@ -66,7 +66,7 @@ void bl2_plat_mboot_finish(void)
+ 	event_log_cur_size = event_log_get_cur_size((uint8_t *)event_log_base);
+ 
+ 	rc = qemu_set_nt_fw_info(
+-#ifdef SPD_opteed
++#if defined(SPD_opteed) || defined(AARCH32_SP_OPTEE)
+ 			    (uintptr_t)event_log_base,
+ #endif
+ 			    event_log_cur_size, &ns_log_addr);
+@@ -83,12 +83,14 @@ void bl2_plat_mboot_finish(void)
+ 		panic();
+ 	}
+ 
+-	/* Copy Event Log to Non-secure memory */
+-	(void)memcpy((void *)ns_log_addr, (const void *)event_log_base,
+-		     event_log_cur_size);
++	if (ns_log_addr != 0UL) {
++		/* Copy Event Log to Non-secure memory */
++		(void)memcpy((void *)ns_log_addr,
++			     (const void *)event_log_base, event_log_cur_size);
+ 
+-	/* Ensure that the Event Log is visible in Non-secure memory */
+-	flush_dcache_range(ns_log_addr, event_log_cur_size);
++		/* Ensure that the Event Log is visible in Non-secure memory */
++		flush_dcache_range(ns_log_addr, event_log_cur_size);
++	}
+ 
+ #if defined(SPD_tspd) || defined(SPD_spmd)
+ 	/* Set Event Log data in TOS_FW_CONFIG */
+-- 
+2.53.0
+

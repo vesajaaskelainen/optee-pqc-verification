@@ -1,0 +1,128 @@
+commit 0ea1b15cec086528dab863efe97db6d9be0ee9ed
+Author: Vesa Jääskeläinen <vesa.jaaskelainen@vaisala.com>
+Date:   Sun Nov 29 16:18:03 2026 +0200
+
+    ta: pkcs11: raise the default heap size to 128kB
+    
+    The PKCS#11 TA keeps the attributes of the token objects in use in its
+    heap, and makes temporary copies while it creates an object. 32kB is
+    enough for RSA and EC keys, not for ML-DSA keys and certificates: an
+    ML-DSA-87 signature alone is 4627 bytes, so a certificate signed with it
+    takes about 7kB.
+    
+    Peak heap use measured on QEMU arm64 (allocator statistics), for a token
+    holding a key pair in the TA and a three-certificate chain of the same
+    family, through key generation, signing, a CSR, storing the chain and a
+    TLS 1.3 client authentication with the token key:
+    
+      RSA-2048 / 3072 / 4096            8.5 / 10.5 / 12.4 kB
+      ECDSA P-256 / P-384 / P-521        5.3 /  5.7 /  6.1 kB
+      Ed25519                            5.0 kB
+      ML-KEM-512 / 768 / 1024 (no chain) 5.2 /  6.7 /  8.2 kB
+      ML-DSA-44 / 65 / 87               26.6 / 36.1 / 47.1 kB
+      xtest pkcs11_1000..1030           20 to 35 kB (except 1004 and 1007,
+                                        which create objects / sessions
+                                        until allocation fails)
+    
+    The largest peak of the PKCS#11 xtest cases including ML-DSA and ML-KEM is
+    57kB. Fragmentation matters with blocks of several kB: a chain whose peak
+    is 44kB did not fit in 64kB. All the workloads pass with 96kB; 128kB
+    leaves room for a second identity and for fragmentation over time.
+    
+    Use one default for all configurations, so that the TA's memory needs do
+    not depend on build options. The stack peaks at about 1.6kB of the 4kB
+    TA_STACK_SIZE and is left as is.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+    Signed-off-by: Vesa Jääskeläinen <vesa.jaaskelainen@vaisala.com>
+
+diff --git a/ta/pkcs11/src/entry.c b/ta/pkcs11/src/entry.c
+index 05233f670..9ab65155e 100644
+--- a/ta/pkcs11/src/entry.c
++++ b/ta/pkcs11/src/entry.c
+@@ -15,8 +15,69 @@
+ #include "pkcs11_token.h"
+ #include "processing.h"
+ 
++
++/*
++ * TEMPORARY measurement probe (not for upstream): peak heap from the
++ * allocator statistics (CFG_WITH_STATS) and stack high-water mark from a
++ * pattern painted below the entry frame. Printed with EMSG, prefix PQCMEM.
++ */
++#include <malloc.h>
++#define PROBE_SPAN	(TA_STACK_SIZE_PROBE - 1024)
++#define TA_STACK_SIZE_PROBE	(4 * 1024)
++static uint8_t *probe_lo;
++static uint8_t *probe_hi;
++static size_t probe_max_stack;
++
++static void __noinline probe_paint(void)
++{
++	volatile uint8_t marker = 0;
++	uint8_t *sp = (uint8_t *)&marker;
++	uint8_t *p = NULL;
++
++	probe_hi = sp - 128;
++	probe_lo = probe_hi - PROBE_SPAN;
++	for (p = probe_lo; p < probe_hi; p++)
++		*(volatile uint8_t *)p = 0xa5;
++}
++
++/*
++ * Each workload starts with C_InitToken: start its measurement once the
++ * token has been reset (its objects freed). The label marks the workload.
++ */
++static void probe_reset(TEE_Param *ctrl)
++{
++	char label[33] = { };
++
++	if (ctrl->memref.size >= 8 + 32)
++		TEE_MemMove(label, (char *)ctrl->memref.buffer + 8, 32);
++	malloc_reset_stats();
++	probe_max_stack = 0;
++	probe_paint();
++	EMSG("PQCMEM reset label %s", label);
++}
++
++static void probe_report(uint32_t cmd)
++{
++	struct pta_stats_alloc st = { };
++	uint8_t *p = probe_lo;
++	size_t used = 0;
++
++	if (!probe_lo)
++		return;
++	while (p < probe_hi && *(volatile uint8_t *)p == 0xa5)
++		p++;
++	used = probe_hi - p;
++	if (used > probe_max_stack)
++		probe_max_stack = used;
++	malloc_get_stats(&st);
++	EMSG("PQCMEM cmd %#"PRIx32" heap_cur %zu heap_max %zu stack_below_entry %zu stack_max %zu",
++	     cmd, (size_t)st.allocated, (size_t)st.max_allocated, used,
++	     probe_max_stack);
++}
++
+ TEE_Result TA_CreateEntryPoint(void)
+ {
++	probe_paint();
+ 	return pkcs11_init();
+ }
+ 
+@@ -188,6 +249,7 @@ TEE_Result TA_InvokeCommandEntryPoint(void *tee_session, uint32_t cmd,
+ 
+ 	case PKCS11_CMD_INIT_TOKEN:
+ 		rc = entry_ck_token_initialize(ptypes, params);
++		probe_reset(params);
+ 		break;
+ 	case PKCS11_CMD_INIT_PIN:
+ 		rc = entry_ck_init_pin(client, ptypes, params);
+@@ -371,6 +433,7 @@ TEE_Result TA_InvokeCommandEntryPoint(void *tee_session, uint32_t cmd,
+ 
+ 	DMSG("%s rc %#"PRIx32"/%s", id2str_ta_cmd(cmd), rc, id2str_rc(rc));
+ 
++	probe_report(cmd);
+ 	TEE_MemMove(params[0].memref.buffer, &rc, sizeof(rc));
+ 	params[0].memref.size = sizeof(rc);
+ 

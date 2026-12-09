@@ -1,0 +1,76 @@
+#!/usr/bin/expect -f
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# Boot the qemu_v8 image built with XEN_BOOT=y (Xen, Linux dom0, OP-TEE
+# with CFG_NS_VIRTUALIZATION), run an xtest command line in dom0, then
+# start a domU from dom0 with scripts/xen/guest.cfg (tee="optee"),
+# log in on its console, run the same command there and shut it down.
+# Both guests run the same root file system, so xtest and tee-supplicant
+# are there; each guest talks to its own OP-TEE partition.
+#
+# usage: qemu-xen-run.exp "<xtest command line>" [timeout]
+#   QEMU and QEMU_ARGS come from the environment.
+# Exit code: 0 if the command passed in both guests, 1 if it failed in
+# either, 2 if a step did not complete.
+
+set cmd [lindex $argv 0]
+set timeout [expr {[llength $argv] > 1 ? [lindex $argv 1] : 3600}]
+set rc 0
+
+proc fail {msg} {
+	puts "\n!!! $msg"
+	exit 2
+}
+
+proc run_cmd {who cmd} {
+	global rc
+	send -- "$cmd; echo $who-RC=\$?\r"
+	expect {
+		-re "$who-RC=(\[0-9]+)" {
+			if {$expect_out(1,string) != 0} { set rc 1 }
+		}
+		-re {(..TC:[^\n]*Panic at[^\n]*)} { fail $expect_out(1,string) }
+		"Kernel panic" { fail "Kernel panic in $who" }
+		timeout { fail "Timeout running the command in $who" }
+	}
+	expect "# "
+}
+
+log_user 1
+log_file -a -noappend "serial0.log"
+spawn sh -c "$::env(QEMU) $::env(QEMU_ARGS)"
+expect {
+	"Kernel panic" { fail "Kernel panic" }
+	timeout { fail "Timeout while booting dom0" }
+	"ogin:"
+}
+send -- "root\r\r"
+expect "# "
+
+puts "\n=== dom0"
+run_cmd DOM0 $cmd
+
+send -- "mkdir -p /mnt/host && (mountpoint -q /mnt/host || mount -t 9p -o trans=virtio host /mnt/host)\r"
+expect "# "
+send -- "xl create -c /mnt/host/pqc-share/xen-guest.cfg\r"
+expect {
+	"Kernel panic" { fail "Kernel panic in domU" }
+	timeout { fail "Timeout while booting domU" }
+	"ogin:"
+}
+send -- "root\r\r"
+expect "# "
+
+puts "\n=== domU"
+run_cmd DOMU $cmd
+
+send -- "poweroff\r"
+expect {
+	timeout { fail "Timeout while domU shuts down" }
+	-re {# $}
+}
+send -- "xl list\r"
+expect "# "
+
+puts "\n=== xen run exited with $rc"
+exit $rc

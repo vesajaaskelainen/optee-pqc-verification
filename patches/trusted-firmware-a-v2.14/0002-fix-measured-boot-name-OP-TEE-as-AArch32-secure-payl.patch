@@ -1,0 +1,35 @@
+From 8971dba30916bcc0ab363b99449724c7de2879e9 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Vesa=20J=C3=A4=C3=A4skel=C3=A4inen?=
+ <vesa.jaaskelainen@vaisala.com>
+Date: Thu, 3 Dec 2026 03:06:44 +0200
+Subject: [PATCH 2/2] fix(measured-boot): name OP-TEE as AArch32 secure payload
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+On AArch32, OP-TEE is the secure payload (AARCH32_SP=optee) and no
+SPD is defined, so its measurement is recorded in the Event Log as
+"SECURE_RT_EL1_UNKNOWN". Use "SECURE_RT_EL1_OPTEE" for it, as with
+SPD_opteed, so that a verifier can tell which image it is.
+
+Signed-off-by: Vesa Jääskeläinen <vesa.jaaskelainen@vaisala.com>
+---
+ include/drivers/measured_boot/metadata.h | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/include/drivers/measured_boot/metadata.h b/include/drivers/measured_boot/metadata.h
+index 5e17a83..faa1f81 100644
+--- a/include/drivers/measured_boot/metadata.h
++++ b/include/drivers/measured_boot/metadata.h
+@@ -35,7 +35,7 @@
+  */
+ #define MBOOT_BL2_IMAGE_STRING		"BL_2"
+ #define MBOOT_BL31_IMAGE_STRING		"SECURE_RT_EL3"
+-#if defined(SPD_opteed)
++#if defined(SPD_opteed) || defined(AARCH32_SP_OPTEE)
+ #define MBOOT_BL32_IMAGE_STRING		"SECURE_RT_EL1_OPTEE"
+ #elif defined(SPD_tspd)
+ #define MBOOT_BL32_IMAGE_STRING		"SECURE_RT_EL1_TSPD"
+-- 
+2.53.0
+

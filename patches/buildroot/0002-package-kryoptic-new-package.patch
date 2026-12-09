@@ -1,0 +1,147 @@
+From 9420b45a6c10fb51da9b8d1a4f572465d68c6c2c Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Vesa=20J=C3=A4=C3=A4skel=C3=A4inen?=
+ <vesa.jaaskelainen@vaisala.com>
+Date: Sat, 28 Nov 2026 15:48:34 +0200
+Subject: [PATCH 2/5] package/kryoptic: new package
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Kryoptic is a PKCS#11 3.2 software token written in Rust on top of
+OpenSSL, with ML-KEM, ML-DSA and SLH-DSA support.
+
+https://github.com/latchset/kryoptic
+
+Upstream publishes no Cargo.lock, neither in git nor in the release
+tarball, so the cargo-package infrastructure cannot vendor the crates
+with --locked. The package uses upstream's separate vendor tarball
+instead and resolves the lock file offline against it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Vesa Jääskeläinen <vesa.jaaskelainen@vaisala.com>
+---
+ package/Config.in              |  1 +
+ package/kryoptic/Config.in     | 22 +++++++++++++
+ package/kryoptic/kryoptic.hash |  5 +++
+ package/kryoptic/kryoptic.mk   | 56 ++++++++++++++++++++++++++++++++++
+ 4 files changed, 84 insertions(+)
+ create mode 100644 package/kryoptic/Config.in
+ create mode 100644 package/kryoptic/kryoptic.hash
+ create mode 100644 package/kryoptic/kryoptic.mk
+
+diff --git a/package/Config.in b/package/Config.in
+index 3bc5826e..0b574fef 100644
+--- a/package/Config.in
++++ b/package/Config.in
+@@ -1620,6 +1620,7 @@ menu "Crypto"
+ 	source "package/cryptopp/Config.in"
+ 	source "package/gcr/Config.in"
+ 	source "package/gnutls/Config.in"
++	source "package/kryoptic/Config.in"
+ 	source "package/libargon2/Config.in"
+ 	source "package/libassuan/Config.in"
+ 	source "package/libb2/Config.in"
+diff --git a/package/kryoptic/Config.in b/package/kryoptic/Config.in
+new file mode 100644
+index 00000000..dc87cb7c
+--- /dev/null
++++ b/package/kryoptic/Config.in
+@@ -0,0 +1,22 @@
++config BR2_PACKAGE_KRYOPTIC
++	bool "kryoptic"
++	depends on BR2_PACKAGE_HOST_RUSTC_TARGET_ARCH_SUPPORTS
++	depends on BR2_PACKAGE_LLVM_ARCH_SUPPORTS # host-clang for bindgen
++	depends on !BR2_STATIC_LIBS
++	depends on BR2_TOOLCHAIN_HAS_THREADS # sqlite
++	select BR2_PACKAGE_HOST_RUSTC
++	select BR2_PACKAGE_OPENSSL
++	select BR2_PACKAGE_OPENSSL_FORCE_LIBOPENSSL
++	select BR2_PACKAGE_SQLITE
++	help
++	  PKCS#11 3.2 software token written in Rust, using OpenSSL
++	  for cryptography. Supports ML-KEM, ML-DSA and SLH-DSA.
++
++	  The module is installed as /usr/lib/pkcs11/kryoptic.so.
++
++	  https://github.com/latchset/kryoptic
++
++comment "kryoptic needs a toolchain w/ dynamic library, threads"
++	depends on BR2_PACKAGE_HOST_RUSTC_TARGET_ARCH_SUPPORTS
++	depends on BR2_PACKAGE_LLVM_ARCH_SUPPORTS
++	depends on BR2_STATIC_LIBS || !BR2_TOOLCHAIN_HAS_THREADS
+diff --git a/package/kryoptic/kryoptic.hash b/package/kryoptic/kryoptic.hash
+new file mode 100644
+index 00000000..44faa54e
+--- /dev/null
++++ b/package/kryoptic/kryoptic.hash
+@@ -0,0 +1,5 @@
++# Locally calculated
++sha256  8ccc273c58d8ec901f86a6eb4cd1cf258b4c7e83826d92f2c10190893b5d98c5  kryoptic-1.5.5.tar.gz
++sha256  3c87abaeec5a76fffcdf45d899dc338d718e6c75eb9de33d484f943b0286b778  kryoptic-vendor-1.5.5.tar.gz
++# License files
++sha256  7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a  LICENSE.txt
+diff --git a/package/kryoptic/kryoptic.mk b/package/kryoptic/kryoptic.mk
+new file mode 100644
+index 00000000..d622b4ca
+--- /dev/null
++++ b/package/kryoptic/kryoptic.mk
+@@ -0,0 +1,56 @@
++################################################################################
++#
++# kryoptic
++#
++################################################################################
++
++KRYOPTIC_VERSION = 1.5.5
++KRYOPTIC_SITE = https://github.com/latchset/kryoptic/releases/download/v$(KRYOPTIC_VERSION)
++KRYOPTIC_EXTRA_DOWNLOADS = kryoptic-vendor-$(KRYOPTIC_VERSION).tar.gz
++KRYOPTIC_LICENSE = Apache-2.0, vendored dependencies licenses probably not listed
++KRYOPTIC_LICENSE_FILES = LICENSE.txt
++KRYOPTIC_DEPENDENCIES = host-rustc host-clang host-pkgconf openssl sqlite
++
++# Upstream ships neither a Cargo.lock nor a Buildroot style vendored
++# tarball, so the cargo-package infrastructure (which vendors with
++# --locked) cannot be used. Use upstream's separate vendor tarball and
++# resolve the lock file offline against it instead.
++define KRYOPTIC_EXTRACT_VENDOR
++	$(call suitable-extractor,kryoptic-vendor-$(KRYOPTIC_VERSION).tar.gz) \
++		$(KRYOPTIC_DL_DIR)/kryoptic-vendor-$(KRYOPTIC_VERSION).tar.gz | \
++		$(TAR) -C $(@D) $(TAR_OPTIONS) -
++	mkdir -p $(@D)/.cargo
++	printf '[source.crates-io]\nreplace-with = "vendored-sources"\n\n[source.vendored-sources]\ndirectory = "vendor"\n' \
++		> $(@D)/.cargo/config.toml
++endef
++KRYOPTIC_POST_EXTRACT_HOOKS += KRYOPTIC_EXTRACT_VENDOR
++
++# bindgen generates the OpenSSL and PKCS#11 bindings with host libclang,
++# parsing the target headers.
++KRYOPTIC_CARGO_ENV = \
++	$(PKG_CARGO_ENV) \
++	CONFDIR=/etc \
++	LIBCLANG_PATH=$(HOST_DIR)/lib \
++	BINDGEN_EXTRA_CLANG_ARGS="--sysroot=$(STAGING_DIR)" \
++	PKG_CONFIG_ALLOW_CROSS=1
++
++KRYOPTIC_FEATURES = standard pqc
++
++define KRYOPTIC_BUILD_CMDS
++	cd $(@D) && $(TARGET_MAKE_ENV) $(TARGET_CONFIGURE_OPTS) \
++		$(KRYOPTIC_CARGO_ENV) \
++		cargo generate-lockfile --offline
++	cd $(@D)/cdylib && $(TARGET_MAKE_ENV) $(TARGET_CONFIGURE_OPTS) \
++		$(KRYOPTIC_CARGO_ENV) \
++		cargo build --offline --locked \
++			$(if $(BR2_ENABLE_DEBUG),,--release) \
++			--features "$(KRYOPTIC_FEATURES)"
++endef
++
++define KRYOPTIC_INSTALL_TARGET_CMDS
++	$(INSTALL) -D -m 0755 \
++		$(@D)/target/$(RUSTC_TARGET_NAME)/$(if $(BR2_ENABLE_DEBUG),debug,release)/libkryoptic_pkcs11.so \
++		$(TARGET_DIR)/usr/lib/pkcs11/kryoptic.so
++endef
++
++$(eval $(generic-package))
+-- 
+2.53.0
+

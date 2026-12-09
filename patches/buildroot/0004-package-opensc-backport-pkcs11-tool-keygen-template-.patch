@@ -1,0 +1,90 @@
+From 85c3ba14c8bab0d676c2814f6e329ad150ed7dc7 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Vesa=20J=C3=A4=C3=A4skel=C3=A4inen?=
+ <vesa.jaaskelainen@vaisala.com>
+Date: Sun, 29 Nov 2026 04:31:16 +0200
+Subject: [PATCH 4/5] package/opensc: backport pkcs11-tool keygen template fix
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+PKCS#11 v3.2 does not allow CKA_PARAMETER_SET in the private key
+template of C_GenerateKeyPair (table 13, footnote 4); the parameter set
+of an ML-DSA, ML-KEM or SLH-DSA key pair comes from the public key
+template. pkcs11-tool 0.27.1 sets it in both templates, so a token that
+follows the specification, like the OP-TEE PKCS#11 TA, refuses the key
+generation. Backport the upstream fix, which is not in a release yet.
+
+Signed-off-by: Vesa Jääskeläinen <vesa.jaaskelainen@vaisala.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ...ot-set-PARAMETER_SET-on-private-key-.patch | 58 +++++++++++++++++++
+ 1 file changed, 58 insertions(+)
+ create mode 100644 package/opensc/0001-pkcs11-tool-Do-not-set-PARAMETER_SET-on-private-key-.patch
+
+diff --git a/package/opensc/0001-pkcs11-tool-Do-not-set-PARAMETER_SET-on-private-key-.patch b/package/opensc/0001-pkcs11-tool-Do-not-set-PARAMETER_SET-on-private-key-.patch
+new file mode 100644
+index 00000000..cf4d0362
+--- /dev/null
++++ b/package/opensc/0001-pkcs11-tool-Do-not-set-PARAMETER_SET-on-private-key-.patch
+@@ -0,0 +1,58 @@
++From b02b63ae0a1aa3b1cf95f03fb6a8a4c76e2b45fb Mon Sep 17 00:00:00 2001
++From: Jakub Jelen <jjelen@redhat.com>
++Date: Tue, 7 Apr 2026 18:03:01 +0200
++Subject: [PATCH] pkcs11-tool: Do not set PARAMETER_SET on private key template
++ during key generation
++
++The attribute is defined in the list with the footnote 4 (from Table 13) with the description:
++
++> MUST not be specified when object is generated with C_GenerateKey
++
++This matches what EC_PARAMS have and how they are (correctly) handled.
++
++https://github.com/softhsm/SoftHSMv2/pull/850
++
++Signed-off-by: Jakub Jelen <jjelen@redhat.com>
++Upstream: https://github.com/OpenSC/OpenSC/commit/b02b63ae0a1aa3b1cf95f03fb6a8a4c76e2b45fb
++Signed-off-by: Vesa Jääskeläinen <vesa.jaaskelainen@vaisala.com>
++---
++ src/tools/pkcs11-tool.c | 9 ---------
++ 1 file changed, 9 deletions(-)
++
++diff --git a/src/tools/pkcs11-tool.c b/src/tools/pkcs11-tool.c
++index a5f63d9d3..2cc967ff5 100644
++--- a/src/tools/pkcs11-tool.c
+++++ b/src/tools/pkcs11-tool.c
++@@ -3727,9 +3727,6 @@ static int gen_keypair(CK_SLOT_ID slot, CK_SESSION_HANDLE session,
++ 			FILL_ATTR(publicKeyTemplate[n_pubkey_attr], CKA_PARAMETER_SET,
++ 					&ml_dsa_parameter_set, sizeof(CK_ML_DSA_PARAMETER_SET_TYPE));
++ 			n_pubkey_attr++;
++-			FILL_ATTR(privateKeyTemplate[n_privkey_attr], CKA_PARAMETER_SET,
++-					&ml_dsa_parameter_set, sizeof(CK_ML_DSA_PARAMETER_SET_TYPE));
++-			n_privkey_attr++;
++ 
++ 			if (opt_key_usage_default || opt_key_usage_sign) {
++ 				FILL_ATTR(publicKeyTemplate[n_pubkey_attr], CKA_VERIFY, &_true, sizeof(_true));
++@@ -3761,9 +3758,6 @@ static int gen_keypair(CK_SLOT_ID slot, CK_SESSION_HANDLE session,
++ 			FILL_ATTR(publicKeyTemplate[n_pubkey_attr], CKA_PARAMETER_SET,
++ 					&ml_kem_parameter_set, sizeof(CK_ML_KEM_PARAMETER_SET_TYPE));
++ 			n_pubkey_attr++;
++-			FILL_ATTR(privateKeyTemplate[n_privkey_attr], CKA_PARAMETER_SET,
++-					&ml_kem_parameter_set, sizeof(CK_ML_KEM_PARAMETER_SET_TYPE));
++-			n_privkey_attr++;
++ 
++ 			if (opt_key_usage_default || opt_key_usage_encapsulate) {
++ 				FILL_ATTR(publicKeyTemplate[n_pubkey_attr], CKA_ENCAPSULATE, &_true, sizeof(_true));
++@@ -3813,9 +3807,6 @@ static int gen_keypair(CK_SLOT_ID slot, CK_SESSION_HANDLE session,
++ 			FILL_ATTR(publicKeyTemplate[n_pubkey_attr], CKA_PARAMETER_SET,
++ 					&slh_dsa_parameter_set, sizeof(CK_SLH_DSA_PARAMETER_SET_TYPE));
++ 			n_pubkey_attr++;
++-			FILL_ATTR(privateKeyTemplate[n_privkey_attr], CKA_PARAMETER_SET,
++-					&slh_dsa_parameter_set, sizeof(CK_SLH_DSA_PARAMETER_SET_TYPE));
++-			n_privkey_attr++;
++ 
++ 			if (opt_key_usage_default || opt_key_usage_sign) {
++ 				FILL_ATTR(publicKeyTemplate[n_pubkey_attr], CKA_VERIFY, &_true, sizeof(_true));
++-- 
++2.53.0
++
+-- 
+2.53.0
+

@@ -1,0 +1,139 @@
+From bb4bbf2b716c91edae3894a916e0523e23134419 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Vesa=20J=C3=A4=C3=A4skel=C3=A4inen?=
+ <vesa.jaaskelainen@vaisala.com>
+Date: Sun, 29 Nov 2026 05:05:18 +0200
+Subject: [PATCH 5/5] package/opensc: use a master snapshot
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+OpenSC master has pkcs11-tool --encapsulate / --decapsulate (PKCS#11
+v3.2 C_EncapsulateKey / C_DecapsulateKey, for ML-KEM), and no longer sets
+CKA_PARAMETER_SET in private key generation templates, so the backported
+patch goes. Neither is in a release yet. Pin 0a061846d (2026-11-27).
+
+The snapshot needs autoreconf. Since 7de20377e ("pkcs11: enable
+C_WaitForSlotEvent for all platforms") configure no longer asks
+pkg-config for PC/SC-Lite and falls back to -I/usr/include/PCSC, which
+the cross compiler refuses; pass PCSC_CFLAGS from pkg-config.
+
+Signed-off-by: Vesa Jääskeläinen <vesa.jaaskelainen@vaisala.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Vesa Jääskeläinen <vesa.jaaskelainen@vaisala.com>
+---
+ ...ot-set-PARAMETER_SET-on-private-key-.patch | 58 -------------------
+ package/opensc/opensc.hash                    |  4 +-
+ package/opensc/opensc.mk                      | 15 ++++-
+ 3 files changed, 14 insertions(+), 63 deletions(-)
+ delete mode 100644 package/opensc/0001-pkcs11-tool-Do-not-set-PARAMETER_SET-on-private-key-.patch
+
+diff --git a/package/opensc/0001-pkcs11-tool-Do-not-set-PARAMETER_SET-on-private-key-.patch b/package/opensc/0001-pkcs11-tool-Do-not-set-PARAMETER_SET-on-private-key-.patch
+deleted file mode 100644
+index cf4d0362..00000000
+--- a/package/opensc/0001-pkcs11-tool-Do-not-set-PARAMETER_SET-on-private-key-.patch
++++ /dev/null
+@@ -1,58 +0,0 @@
+-From b02b63ae0a1aa3b1cf95f03fb6a8a4c76e2b45fb Mon Sep 17 00:00:00 2001
+-From: Jakub Jelen <jjelen@redhat.com>
+-Date: Tue, 7 Apr 2026 18:03:01 +0200
+-Subject: [PATCH] pkcs11-tool: Do not set PARAMETER_SET on private key template
+- during key generation
+-
+-The attribute is defined in the list with the footnote 4 (from Table 13) with the description:
+-
+-> MUST not be specified when object is generated with C_GenerateKey
+-
+-This matches what EC_PARAMS have and how they are (correctly) handled.
+-
+-https://github.com/softhsm/SoftHSMv2/pull/850
+-
+-Signed-off-by: Jakub Jelen <jjelen@redhat.com>
+-Upstream: https://github.com/OpenSC/OpenSC/commit/b02b63ae0a1aa3b1cf95f03fb6a8a4c76e2b45fb
+-Signed-off-by: Vesa Jääskeläinen <vesa.jaaskelainen@vaisala.com>
+----
+- src/tools/pkcs11-tool.c | 9 ---------
+- 1 file changed, 9 deletions(-)
+-
+-diff --git a/src/tools/pkcs11-tool.c b/src/tools/pkcs11-tool.c
+-index a5f63d9d3..2cc967ff5 100644
+---- a/src/tools/pkcs11-tool.c
+-+++ b/src/tools/pkcs11-tool.c
+-@@ -3727,9 +3727,6 @@ static int gen_keypair(CK_SLOT_ID slot, CK_SESSION_HANDLE session,
+- 			FILL_ATTR(publicKeyTemplate[n_pubkey_attr], CKA_PARAMETER_SET,
+- 					&ml_dsa_parameter_set, sizeof(CK_ML_DSA_PARAMETER_SET_TYPE));
+- 			n_pubkey_attr++;
+--			FILL_ATTR(privateKeyTemplate[n_privkey_attr], CKA_PARAMETER_SET,
+--					&ml_dsa_parameter_set, sizeof(CK_ML_DSA_PARAMETER_SET_TYPE));
+--			n_privkey_attr++;
+- 
+- 			if (opt_key_usage_default || opt_key_usage_sign) {
+- 				FILL_ATTR(publicKeyTemplate[n_pubkey_attr], CKA_VERIFY, &_true, sizeof(_true));
+-@@ -3761,9 +3758,6 @@ static int gen_keypair(CK_SLOT_ID slot, CK_SESSION_HANDLE session,
+- 			FILL_ATTR(publicKeyTemplate[n_pubkey_attr], CKA_PARAMETER_SET,
+- 					&ml_kem_parameter_set, sizeof(CK_ML_KEM_PARAMETER_SET_TYPE));
+- 			n_pubkey_attr++;
+--			FILL_ATTR(privateKeyTemplate[n_privkey_attr], CKA_PARAMETER_SET,
+--					&ml_kem_parameter_set, sizeof(CK_ML_KEM_PARAMETER_SET_TYPE));
+--			n_privkey_attr++;
+- 
+- 			if (opt_key_usage_default || opt_key_usage_encapsulate) {
+- 				FILL_ATTR(publicKeyTemplate[n_pubkey_attr], CKA_ENCAPSULATE, &_true, sizeof(_true));
+-@@ -3813,9 +3807,6 @@ static int gen_keypair(CK_SLOT_ID slot, CK_SESSION_HANDLE session,
+- 			FILL_ATTR(publicKeyTemplate[n_pubkey_attr], CKA_PARAMETER_SET,
+- 					&slh_dsa_parameter_set, sizeof(CK_SLH_DSA_PARAMETER_SET_TYPE));
+- 			n_pubkey_attr++;
+--			FILL_ATTR(privateKeyTemplate[n_privkey_attr], CKA_PARAMETER_SET,
+--					&slh_dsa_parameter_set, sizeof(CK_SLH_DSA_PARAMETER_SET_TYPE));
+--			n_privkey_attr++;
+- 
+- 			if (opt_key_usage_default || opt_key_usage_sign) {
+- 				FILL_ATTR(publicKeyTemplate[n_pubkey_attr], CKA_VERIFY, &_true, sizeof(_true));
+--- 
+-2.53.0
+-
+diff --git a/package/opensc/opensc.hash b/package/opensc/opensc.hash
+index b24a6bca..f1103c34 100644
+--- a/package/opensc/opensc.hash
++++ b/package/opensc/opensc.hash
+@@ -1,5 +1,5 @@
+-# From https://github.com/OpenSC/OpenSC/releases/tag/0.27.1
+-sha256  976f4a23eaf3397a1a2c3a7aac80bf971a8c3d829c9a79f06145bfaeeae5eca7  opensc-0.27.1.tar.gz
++# Locally computed, GitHub archive of 0a061846da65ad11ef85cf4019b4bebcc34ae9bf
++sha256  aa86e9dde67682183f6186eec58c38e1034d31ffdbbb66dd50c792d14f3a4834  opensc-0a061846da65ad11ef85cf4019b4bebcc34ae9bf.tar.gz
+ 
+ # Computed locally
+ sha256  376b54d4c5f4aa99421823fa4da93e3ab73096fce2400e89858632aa7da24a14  COPYING
+diff --git a/package/opensc/opensc.mk b/package/opensc/opensc.mk
+index dbc83c2b..c965c410 100644
+--- a/package/opensc/opensc.mk
++++ b/package/opensc/opensc.mk
+@@ -4,14 +4,23 @@
+ #
+ ################################################################################
+ 
+-OPENSC_VERSION = 0.27.1
+-OPENSC_SITE = https://github.com/OpenSC/OpenSC/releases/download/$(OPENSC_VERSION)
++# OpenSC master after 0.27.1: pkcs11-tool --encapsulate / --decapsulate
++# (PKCS#11 v3.2 C_EncapsulateKey / C_DecapsulateKey) and no
++# CKA_PARAMETER_SET in private key generation templates
++OPENSC_VERSION = 0a061846da65ad11ef85cf4019b4bebcc34ae9bf
++OPENSC_SITE = $(call github,OpenSC,OpenSC,$(OPENSC_VERSION))
++# Git snapshot: no generated configure script
++OPENSC_AUTORECONF = YES
+ OPENSC_LICENSE = LGPL-2.1+
+ OPENSC_LICENSE_FILES = COPYING
+ OPENSC_CPE_ID_VALID = YES
+-OPENSC_DEPENDENCIES = pcsc-lite
++OPENSC_DEPENDENCIES = host-pkgconf pcsc-lite
+ OPENSC_INSTALL_STAGING = YES
+ OPENSC_CONF_OPTS = --disable-cmocka --disable-strict --disable-tests
++# Since 7de20377e OpenSC no longer asks pkg-config for PC/SC-Lite and
++# falls back to the host's /usr/include/PCSC
++OPENSC_CONF_ENV = \
++	PCSC_CFLAGS="`$(PKG_CONFIG_HOST_BINARY) --cflags libpcsclite`"
+ 
+ ifeq ($(BR2_PACKAGE_OPENSSL),y)
+ OPENSC_DEPENDENCIES += openssl
+-- 
+2.53.0
+

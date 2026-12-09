@@ -1,0 +1,13 @@
+/* Host shim: minimal subset of OP-TEE's tee_api_types.h */
+#ifndef HARNESS_TEE_API_TYPES_H
+#define HARNESS_TEE_API_TYPES_H
+#include <stdint.h>
+typedef uint32_t TEE_Result;
+#define TEE_SUCCESS			0x00000000
+#define TEE_ERROR_GENERIC		0xFFFF0000
+#define TEE_ERROR_BAD_PARAMETERS	0xFFFF0006
+#define TEE_ERROR_NOT_SUPPORTED		0xFFFF000A
+#define TEE_ERROR_OUT_OF_MEMORY		0xFFFF000C
+#define TEE_ERROR_SIGNATURE_INVALID	0xFFFF3072
+#define TEE_ERROR_SHORT_BUFFER		0xFFFF0010
+#endif
